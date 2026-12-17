@@ -5,7 +5,7 @@ import { FIXED, validateRuntime, type OrderRuntimeConfig } from '../src/config.t
 import type { ExecutionSigner } from '../src/chain-types.ts'
 import type { OrdersEnv } from './runtime.ts'
 export const actorName = (): string => `sodadex-orders:196:${deployment.settlement === null ? 'undeployed' : String(deployment.settlement).toLowerCase()}`
-export function cloudConfig(env: OrdersEnv): { config: OrderRuntimeConfig; signer: ExecutionSigner | undefined; pollMs: number | null } {
+export function cloudConfig(env: Omit<OrdersEnv, 'ORDERS'> & Partial<Pick<OrdersEnv, 'ORDERS'>>): { config: OrderRuntimeConfig; signer: ExecutionSigner | undefined; pollMs: number | null } {
   if (deployment.schemaVersion !== 1 || deployment.chainId !== 196 || deployment.stage !== 'test') throw Error('Reviewed test deployment required')
   const pollMs = env.ORDERS_POLL_MS && /^[1-9][0-9]*$/.test(env.ORDERS_POLL_MS) ? Number(env.ORDERS_POLL_MS) : null
   if (pollMs !== null && (!Number.isSafeInteger(pollMs) || pollMs < 1000)) throw Error('Invalid explicit alarm interval')

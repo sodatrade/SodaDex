@@ -18,8 +18,8 @@ const folder = await mkdtemp(resolve(tmpdir(), 'sodadex-orders-do-')), bundle = 
 let mf, fixture
 let signCalls = 0, rpcCalls = 0, heldBroadcasts = 0, broadcastMode = 'hold'
 const broadcasts = [], rpcMethods = [], outboundUrls = []
-async function compile(manifest = undeployedManifest) {
-  await build({ entryPoints: [entry], outfile: bundle, bundle: true, format: 'esm', platform: 'browser', external: ['cloudflare:workers'], target: 'es2022', plugins: [{ name: 'owned-do-only', setup(builder) {
+async function compile(manifest = undeployedManifest, inputFile = entry) {
+  await build({ entryPoints: [inputFile], outfile: bundle, bundle: true, format: 'esm', platform: 'browser', external: ['cloudflare:workers'], target: 'es2022', plugins: [{ name: 'owned-do-only', setup(builder) {
     builder.onLoad({ filter: /orders-test\.json$/ }, args => args.path === resolve(root, 'deployments/orders-test.json') ? { contents: JSON.stringify(manifest), loader: 'json' } : undefined)
     // Local bundle only: exercise the real alarm while another request's body is open.
     builder.onLoad({ filter: /orders\/cloudflare\/index\.ts$/ }, args => {
@@ -90,8 +90,24 @@ try {
     slowBody.enqueue(new TextEncoder().encode('}')); slowBody.close(); await slow
   }
   await pause(1100); assert.equal(rpcCalls, 0); assert.equal(signCalls, 0)
+  // The cutover build has no execution path. It may only drain the existing alarm.
+  await empty.exec("UPDATE keeper_budget SET total='15' WHERE id=1")
+  await compile(undeployedManifest, resolve(root, 'standalone/orders/cloudflare/frozen.ts'))
+  await mf.setOptions(convertV4MiniflareOptions(options(baseBindings)))
+  for (const path of ['/v1/status', '/v1/orders']) {
+    const frozen = await api(path, path === '/v1/status' ? {} : { method: 'POST', body: '{}' })
+    assert.equal(frozen.status, 503)
+    assert.equal((await frozen.json()).code, 'ORDERS_MIGRATING')
+  }
+  assert.equal((await mf.listDurableObjectIds('ORDERS')).length, 1)
+  await compile()
+  await mf.setOptions(convertV4MiniflareOptions(options(baseBindings)))
+  assert.equal((await api('/v1/status')).status, 200)
+  const reopened = await sql('sodadex-orders:196:undeployed')
+  assert.equal((await reopened.exec('SELECT total FROM keeper_budget WHERE id=1'))[0].total, '15')
+  assert.equal(rpcCalls, 0); assert.equal(signCalls, 0)
   await mf.dispose(); mf = undefined
-  const proof = { mode: 'local-workerd-sqlite-do', undeployedStatusDisabled: true, fixedSingleActor: true, noNodePidTable: true, emptyQueueNoRpcOrSigner: true, incompleteBodyDoesNotBlockStatus: true, incompleteBodyDoesNotBlockAlarm: true }
+  const proof = { mode: 'local-workerd-sqlite-do', undeployedStatusDisabled: true, fixedSingleActor: true, noNodePidTable: true, emptyQueueNoRpcOrSigner: true, freezeAndRollback: true, incompleteBodyDoesNotBlockStatus: true, incompleteBodyDoesNotBlockAlarm: true }
   if (process.argv.includes('--integration')) {
     const module = process.env.SODADEX_ORDER_FIXTURE_MODULE ? pathToFileURL(resolve(process.env.SODADEX_ORDER_FIXTURE_MODULE)) : new URL('../../../contracts/sodadex-orders/test/fixture.mjs', import.meta.url)
     fixture = await (await import(module.href)).startOrderFixture()
