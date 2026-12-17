@@ -15,9 +15,9 @@ export function fragmentIndexConfig(env: IndexEnv): IndexConfig {
     version: `fragments-${keccak256(stringToHex(`${address}:${fromBlock}:v1`)).slice(2, 26)}`,
     sources: [{ address, abi: fragmentEvents, protocol: 'mining', role: 'okbFragmentPool' }] }
 }
-function trade(event: IndexedEvent) {
+export function trade(event: IndexedEvent) {
   const a = event.args
-  if (typeof a.shareIn !== 'boolean' || !['input', 'output', 'platformFee', 'lpFee'].every(k => typeof a[k] === 'string' && /^\d+$/.test(a[k] as string))) throw new Error('Invalid indexed trade')
+  if (typeof a.shareIn !== 'boolean' || !['input', 'output', 'platformFee', 'lpFee'].every(k => typeof a[k] === 'string' && /^\d{1,78}$/.test(a[k] as string))) throw new Error('Invalid indexed trade')
   return { id: event.id, transactionHash: event.transactionHash, timestamp: event.timestamp, blockNumber: event.blockNumber,
     shareIn: a.shareIn, input: String(a.input), output: String(a.output), platformFee: String(a.platformFee), lpFee: String(a.lpFee) }
 }
