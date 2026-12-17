@@ -93,7 +93,7 @@ export class SodaChainIndex {
       const migrated = this.env.SODA_FRAGMENT_SOURCE === 'soda-indexer'
       // A pre-cutover alarm may fire once. Only the historical DEX may advance its own checkpoint.
       if (migrated && (saved.chainId !== 196 || (saved.profileId ?? '196-test') !== '196-test' ||
-          !String(saved.deploymentVersion).startsWith('dex-'))) return
+          saved.deploymentVersion !== baseConfig('196-test', this.env).version)) return
       const id = networkProfile(saved.profileId ?? (saved.chainId === 196 ? '196-test' : '1952-mining-test')).id
       const config = String(saved.deploymentVersion).startsWith('fragments-') ? fragmentIndexConfig(this.env) : await currentConfig(id, this.env), store = new IndexStore(this.state.storage, config)
       let failed = false

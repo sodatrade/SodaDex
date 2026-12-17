@@ -203,3 +203,15 @@ it('resumes historical DEX from its verified range on demand and stops after cat
     expect(scheduled).toHaveBeenCalledTimes(3)
   } finally { upstream.mockRestore(); (f.db as DatabaseSync & { close(): void }).close() }
 })
+
+it('lets retired DEX version alarms expire without opening the current index', async () => {
+  const f = fixture(0)
+  try {
+    f.store.save({ ...f.store.status(), deploymentVersion: 'dex-retired' })
+    const scheduled = vi.spyOn(f.storage, 'setAlarm')
+    const actor = new SodaChainIndex({ storage: f.storage }, { SODA_FRAGMENT_SOURCE: 'soda-indexer' })
+    await actor.alarm()
+    expect(scheduled).not.toHaveBeenCalled()
+    expect(f.store.status().deploymentVersion).toBe('dex-retired')
+  } finally { (f.db as DatabaseSync & { close(): void }).close() }
+})
