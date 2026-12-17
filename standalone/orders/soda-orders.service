@@ -1,16 +1,15 @@
 [Unit]
 Description=Soda settlement 196 single order writer
-After=network-online.target
-Wants=network-online.target
+After=network-online.target postgresql-soda-indexer.service
+Wants=network-online.target postgresql-soda-indexer.service
 RequiresMountsFor=/srv/soda-indexer/orders
 ConditionPathIsMountPoint=/srv/soda-indexer
 ConditionPathExists=/etc/soda-orders/active
-ConditionPathExists=/srv/soda-indexer/orders/orders.sqlite
+ConditionPathExists=/srv/soda-indexer/orders/keeper.lock
 
 [Service]
 User=soda-orders
 Group=soda-orders
-Environment=STATE_DIRECTORY=/srv/soda-indexer/orders
 LoadCredentialEncrypted=keeper.json:/etc/soda-orders/keeper.cred
 LoadCredentialEncrypted=password:/etc/soda-orders/password.cred
 LoadCredential=active:/etc/soda-orders/active
@@ -28,7 +27,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/srv/soda-indexer/orders
+ReadWritePaths=/srv/soda-indexer/orders/keeper.lock
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 IPAddressDeny=169.254.169.254/32
 IPAddressDeny=fd00:ec2::254/128

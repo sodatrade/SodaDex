@@ -37,3 +37,14 @@ it('stays idle without work, starts after admission, and retries exactly once pe
   expect(tick).toHaveBeenCalledTimes(2)
   await loop.stop()
 })
+
+it('retries an unavailable work probe without changing an acknowledged write', async () => {
+  vi.useFakeTimers()
+  const probe = vi.fn().mockRejectedValueOnce(Error('Postgres busy')).mockResolvedValue(true)
+  const tick = vi.fn(async () => {})
+  const loop = new OrderLoop(10000,probe,tick)
+  await expect(loop.run(async () => 'committed')).resolves.toBe('committed')
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(tick).toHaveBeenCalledTimes(1)
+  await loop.stop()
+})

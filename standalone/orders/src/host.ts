@@ -1,5 +1,5 @@
 import { createDecipheriv, scryptSync, timingSafeEqual } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createPublicClient, http, keccak256 } from 'viem'
 import { cloudConfig } from '../cloudflare/config.ts'
@@ -10,10 +10,10 @@ import { OrdersKeeper } from './keeper.ts'
 import { OrderLoop } from './loop.ts'
 import { OrdersService } from './service.ts'
 import { createOrdersServer } from './server.ts'
-import { OrderStore } from './store.ts'
+import { PostgresStore } from './pg-store.ts'
 
 import { keeper, settlement, gasBudget } from './target.ts'
-import { verifyHandoff } from './import-state.ts'
+import { openJournal } from './pg-session.ts'
 const read = (name: string) => readFileSync(join(process.env.CREDENTIALS_DIRECTORY!, name), 'utf8').trim()
 
 // Accept only the reviewed V3 keystore format. Authentication precedes decryption and address verification.
@@ -56,17 +56,20 @@ async function main() {
   })
   if (!signer || !config.executionEnabled || !pollMs || config.settlement !== settlement) throw Error('Unexpected deployment')
   if (!await orderChain(config).ready()) throw Error('Chain verification failed')
-  if (check) { console.log('Order keeper address, deployment and chain bindings verified'); return }
-  const path = join(process.env.STATE_DIRECTORY!, 'orders.sqlite')
-  if (!existsSync(path)) throw Error('Migrated database required')
-  verifyHandoff(path, keeper)
-  const store = new OrderStore(path)
+  const store = new PostgresStore(await openJournal())
+  if (check) {
+    try {
+      await store.hasWork()
+      console.log('Verified PostgreSQL journal, single writer, original keeper and settlement')
+    } finally { await store.close() }
+    return
+  }
   const loop = new OrderLoop(pollMs, () => store.hasWork(), async () => {
     const instance = new OrdersKeeper(config, store, orderChain(config), signer)
     await instance.runOnce({ maxOrders: 1, maxRecoveries: 1, stopAfterRecovery: true })
   })
   const server = createOrdersServer(() => new OrdersService(config, store, orderChain(config), undefined, { maxListRefresh: 6 }), loop.run)
-  server.listen(8792, '127.0.0.1', () => loop.schedule())
+  server.listen(8792, '127.0.0.1', () => { void loop.schedule() })
   const stop = () => { const drained = loop.stop(); server.close(() => { void drained.then(() => store.close()) }) }
   process.once('SIGTERM', stop)
   process.once('SIGINT', stop)

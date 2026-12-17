@@ -1,8 +1,8 @@
 # SodaDEX 订单服务
 
-订单核心提供 Node 22 和 Cloudflare SQLite Durable Object 两种适配器，负责接收已签名限价单、保存订单、核对链上状态和运行 keeper。Node 使用自己的 SQLite 文件，云端使用私有 DO SQL；不连接 IGNIX 数据库。Cloudflare 测试服务已接入 X Layer 196 的 SodaDEX 测试结算合约；当前地址、开关和 API 来源见 `../../deployments/orders-test.json`，实际回执见 `../../deployments/xlayer-test/orders-receipts.json`。Node CLI 保持只读，不读取 owner 钱包；专用云端 keeper 的配置见 [CLOUDFLARE.md](CLOUDFLARE.md)。
+东京订单服务使用 Node 22 和 SodaIndexer 现有 PostgreSQL 16 集群内独立的 `soda_orders` 数据库。主站、API 和结算合约维持原有边界，部署与切换见 [HANDOFF.md](HANDOFF.md)。本地开发 CLI 保留 SQLite，Cloudflare 适配器只用于归档回归。旧部署文件记录历史配置，勿重启旧执行器。
 
-## 启动和检查
+## 本地开发和检查
 
 要求 Node `>=22.22.2`，使用 Node 自带的实验性 `node:sqlite`。
 
@@ -33,11 +33,11 @@ npm start
 
 `server.ts` 限制来源、JSON 请求大小和公开字段；`service.ts` 使用共享 `order-types.ts` 验证订单字段、Permit2 域、签名及 nonce。`chain.ts` 只调用固定 SodaDEX 合约，使用链上时间核对到期，EOA 与 ERC1271 签名都经验证；固定区块的读取完成后再次核对区块哈希。
 
-`store.ts` 保存 maker/nonce 唯一的订单和独立执行记录。订单签名、已签交易和原始交易仅保存在本服务的私有 SQLite 文件中，公开 API 从不返回这些字段。主数据库要求 0600，新目录默认 0700，WAL 使用 SQLite 的同目录权限；备份应在关闭服务后复制整个数据库，或使用一致性 SQLite 备份，不要只复制仍在运行的主文件。当前 schema 为 v2；启动时对本服务 v1 数据库进行增量迁移，保留所有订单、签名和执行记录，补充 keeper nonce 证据、预算总额和轮询进度，保留旧执行费用。
+服务保留 maker 和 nonce 的唯一约束，公开 API 排除用户签名和已签交易。生产由 `pg-store.ts` 写入 PostgreSQL。开发 CLI 的 `store.ts` 使用权限 0600 的 SQLite 文件。
 
 `keeper.ts` 先核对链上 nonce，再原样模拟 `execute(order, signature)`。未达到签名最低到账时保留 `open/awaiting_price`。模拟不通过不签名、不广播，也不降低最低到账。实际执行只接受调用方注入的 `ExecutionSigner`；不读取任何钱包文件、助记词或私钥环境变量。maker 仅需对 canonical Permit2 进行明确的 ERC20 输入金额授权，keeper 钱包只支付 gas。
 
-执行顺序为：获得 SQLite 独占 keeper guard → 模拟 → 校验累计 gas 预算 → 签名 → 验证签名交易的 chain/to/data/value/nonce/gas → 将 hash 和原始交易持久化 → 广播。发生广播超时或进程重启后，先查原 hash 的回执，必要时只重发相同原始交易。即使 maker 已取消、到期或被其他 keeper 成交，已保存的原始交易仍会在既有预算内重播，通常以 revert 回执消耗该 keeper nonce，再继续后续队列。存在未解决的交易时不会盲目生成新交易，也没有自动加价或替换交易。
+执行顺序为获得单写锁 → 模拟 → 校验累计 gas 预算 → 签名 → 验证签名交易的 chain/to/data/value/nonce/gas → 将 hash 和原始交易持久化 → 广播。发生广播超时或进程重启后，先查原 hash 的回执，必要时只重发相同原始交易。即使 maker 已取消、到期或被其他 keeper 成交，已保存的原始交易仍会在既有预算内重播，通常以 revert 回执消耗该 keeper nonce，再继续后续队列。存在未解决的交易时不会盲目生成新交易，也没有自动加价或替换交易。
 
 若缺少原 hash 回执但经区块哈希核对的链上 confirmed keeper nonce 已越过该交易，服务持久化该区块和 nonce 证据后结束等待；不使用 mempool pending nonce 推断已经成交，也不假设原交易实际费用为零，仍保留其 gas 上限计入累计预算。
 
