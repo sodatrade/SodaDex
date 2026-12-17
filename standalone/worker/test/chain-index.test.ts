@@ -1,12 +1,12 @@
 import { V2_FACTORY, V2_PAIR_EVENTS } from '../../v2-protocol'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { encodeAbiParameters, encodeEventTopics, parseAbiParameters, type Hex } from 'viem'
 import { IndexStore } from '../src/chain-index/store'
 import { baseConfig } from '../src/chain-index/config'
 import { indexPage, IndexRestart } from '../src/chain-index/api'
 import { indexFetch, scanOnce, verifyIndex } from '../src/chain-index/scan'
-import { chainIndexApi } from '../src/chain-index/durable'
+import { chainIndexApi, SodaChainIndex } from '../src/chain-index/durable'
 import { EVENTS, pools } from '../src/contracts'
 import { hex, type Block } from '../src/dex-data'
 import type { Storage, IndexedEvent } from '../src/chain-index/types'
@@ -167,4 +167,39 @@ describe('persistent chain index', () => {
     expect((await chainIndexApi(new Request('https://site/api/index/status', { method: 'POST' }), env, '196-test')).status).toBe(405)
     expect((await chainIndexApi(new Request('https://site/api/index/status', { headers: { Origin: 'https://other' } }), env, '196-test')).status).toBe(403)
   })
+})
+
+it('resumes historical DEX from its verified range on demand and stops after catch-up', async () => {
+  const f = fixture(0)
+  const start = baseConfig('196-test').fromBlock
+  const anchor = { ...f.block, number: start, hash: hash(start) }
+  f.store.save({ ...f.store.status(), fromBlock: start, indexedThrough: start - 1 })
+  f.store.commit({ from: start, to: anchor, head: anchor, events: [], logs: [], pools: [] })
+  const scheduled = vi.spyOn(f.storage, 'setAlarm')
+  const actor = new SodaChainIndex({ storage: f.storage }, { SODA_FRAGMENT_SOURCE: 'soda-indexer' })
+  let latest = start + 2001
+  const ranges: string[][] = []
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const { method, params } = JSON.parse(String(options?.body))
+    if (method === 'eth_getBlockByNumber' && params[0] === 'latest') {
+      return Response.json({ jsonrpc:'2.0', id:1, result:{number:hex(latest), hash:hash(latest), timestamp:'0x3e8'} })
+    }
+    if (method === 'eth_getLogs') ranges.push([params[0].fromBlock, params[0].toBlock])
+    return f.read(input, options)
+  })
+  try {
+    const get = () => actor.fetch(new Request('https://index.internal/196-test/status'))
+    expect(await (await get()).json()).toMatchObject({ syncing: true, indexedThrough: start })
+    expect(scheduled).toHaveBeenCalledTimes(1)
+    await actor.alarm()
+    expect(scheduled).toHaveBeenCalledTimes(2)
+    await actor.alarm()
+    expect(scheduled).toHaveBeenCalledTimes(2)
+    expect(ranges).toEqual([[hex(start + 1), hex(start + 2000)], [hex(start + 2001), hex(start + 2001)]])
+    expect(await (await get()).json()).toMatchObject({ syncing: false, indexedThrough: latest })
+    expect(scheduled).toHaveBeenCalledTimes(2)
+    latest++
+    await get()
+    expect(scheduled).toHaveBeenCalledTimes(3)
+  } finally { upstream.mockRestore(); (f.db as DatabaseSync & { close(): void }).close() }
 })

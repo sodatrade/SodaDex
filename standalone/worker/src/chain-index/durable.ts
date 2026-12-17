@@ -1,11 +1,12 @@
 import { V2_FACTORY, V2_PAIR_EVENTS } from '../../../v2-protocol'
 import { fragmentIndexConfig, fragmentMarket } from './fragments'
+import { indexedFragmentMarket } from './indexed-fragments'
 import { miningMarket } from './mining-market'
 import { EVENTS, record, same } from '../contracts'
 import { toEventSelector } from 'viem'
 import { matchesTopics } from './log-cache'
 import { networkProfile, type NetworkProfileId } from '../../../network-profile'
-import { BadRequest, integer } from '../dex-data'
+import { BadRequest, head, integer } from '../dex-data'
 import { actorName, baseConfig, currentConfig } from './config'
 import { indexPage, IndexRestart } from './api'
 import { IndexStore } from './store'
@@ -22,26 +23,40 @@ export class SodaChainIndex {
   fetch(request: Request): Promise<Response> {
     const action = async (): Promise<Response> => {
       const url = new URL(request.url), id = url.pathname.split('/')[1] as NetworkProfileId
+      const fragments = url.pathname.startsWith('/fragments/')
+      const migrated = this.env.SODA_FRAGMENT_SOURCE === 'soda-indexer'
       try {
-        const fragments = url.pathname.startsWith('/fragments/')
+        if (migrated && !fragments && id !== '196-test') return Response.json({ error: 'Mining retired' }, { status: 410 })
         const config = fragments ? fragmentIndexConfig(this.env) : baseConfig(id, this.env), store = new IndexStore(this.state.storage, config)
         if (fragments) {
           if (request.method !== 'GET' || url.pathname !== '/fragments/market') throw new BadRequest('Unknown fragment endpoint')
+          if (migrated) return Response.json(await indexedFragmentMarket(url, store, config))
           const response = fragmentMarket(url, store, config)
           if (await this.state.storage.getAlarm() === null && !this.#alarmRunning) await this.state.storage.setAlarm(Date.now() + 1000)
           return Response.json(response)
         }
         const read = indexFetch(config)
         if (!await verifyIndex(store, read)) throw new IndexRestart('Chain changed; index rebuilding')
+        // Historical V4 has a different manager. Resume only this actor from its last verified range.
+        if (migrated && await this.state.storage.getAlarm() === null) {
+          const latest = await head(read), state = store.status()
+          if (state.indexedThrough < latest.number || state.syncing || state.lastError) {
+            store.save({ ...state, head: latest, syncing: true })
+            await this.state.storage.setAlarm(Date.now() + 1000)
+          }
+        }
         url.pathname = url.pathname.slice(id.length + 1)
         if (url.pathname === '/chart-source' && request.method === 'GET' && id === '196-test') {
           const pool = url.searchParams.get('pool'), anchor = store.anchor()
           if (!pool || !/^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(pool)) throw new BadRequest('Invalid pool')
-          if (!anchor) { await this.state.storage.setAlarm(Date.now() + 1000); return Response.json({ error: 'Index warming up' }, { status: 503 }) }
+          if (!anchor) {
+            if (!migrated) await this.state.storage.setAlarm(Date.now() + 1000)
+            return Response.json({ error: 'Index warming up' }, { status: 503 })
+          }
           const from = integer(url.searchParams.get('fromBlock'), config.fromBlock)
           const to = Math.min(integer(url.searchParams.get('toBlock'), anchor.number), anchor.number)
           if (from < config.fromBlock || from > to) throw new BadRequest('Invalid block range')
-          if (await this.state.storage.getAlarm() === null && !this.#alarmRunning) await this.state.storage.setAlarm(Date.now() + 1000)
+          if (!migrated && await this.state.storage.getAlarm() === null && !this.#alarmRunning) await this.state.storage.setAlarm(Date.now() + 1000)
           return Response.json({ asOf: anchor, rows: store.chartRows(pool, from, to) })
         }
         if (url.pathname === '/logs' && request.method === 'POST' && id === '196-test') {
@@ -54,10 +69,15 @@ export class SodaChainIndex {
           return Response.json({ logs: store.logs(addresses as string[], from, to).filter(log => matchesTopics(log.topics, filter.topics as unknown[])) })
         }
         const response = url.pathname === '/market' ? miningMarket(url, store, config) : await indexPage(url, store, config, read, request.headers.get('X-Index-Legacy') === 'true')
-        if (await this.state.storage.getAlarm() === null && !this.#alarmRunning) await this.state.storage.setAlarm(Date.now() + 1000)
+        if (!migrated && await this.state.storage.getAlarm() === null && !this.#alarmRunning) await this.state.storage.setAlarm(Date.now() + 1000)
         return Response.json(response)
       } catch (error) {
-        if (error instanceof IndexRestart) { if (!this.#alarmRunning) await this.state.storage.setAlarm(Date.now() + 1000); return Response.json({ error: error.message, code: 'CHAIN_REORGANIZED' }, { status: 409 }) }
+        if (error instanceof IndexRestart) {
+          if (!this.#alarmRunning && !(migrated && fragments)) {
+            await this.state.storage.setAlarm(Date.now() + 1000)
+          }
+          return Response.json({ error: error.message, code: 'CHAIN_REORGANIZED' }, { status: 409 })
+        }
         return Response.json({ error: error instanceof BadRequest ? error.message : 'Chain index temporarily unavailable' }, { status: error instanceof BadRequest ? 400 : 502 })
       }
     }
@@ -70,8 +90,13 @@ export class SodaChainIndex {
       const row = this.state.storage.sql.exec('SELECT value FROM index_meta WHERE id=1').toArray()[0]
       if (!row) return
       const saved = JSON.parse(String(row.value))
+      const migrated = this.env.SODA_FRAGMENT_SOURCE === 'soda-indexer'
+      // A pre-cutover alarm may fire once. Only the historical DEX may advance its own checkpoint.
+      if (migrated && (saved.chainId !== 196 || (saved.profileId ?? '196-test') !== '196-test' ||
+          !String(saved.deploymentVersion).startsWith('dex-'))) return
       const id = networkProfile(saved.profileId ?? (saved.chainId === 196 ? '196-test' : '1952-mining-test')).id
       const config = String(saved.deploymentVersion).startsWith('fragments-') ? fragmentIndexConfig(this.env) : await currentConfig(id, this.env), store = new IndexStore(this.state.storage, config)
+      let failed = false
       try {
         store.query('CREATE TABLE IF NOT EXISTS index_sources(id INTEGER PRIMARY KEY,value TEXT NOT NULL)')
         const old = store.query('SELECT value FROM index_sources WHERE id=1')[0]?.value
@@ -84,8 +109,14 @@ export class SodaChainIndex {
         if (old && added) store.restartSources()
         store.query('INSERT OR REPLACE INTO index_sources VALUES(1,?)', JSON.stringify(config.sources))
         await scanOnce(store, config)
-      } catch (error) { console.warn('Chain index scan failed', error instanceof Error ? error.message : 'Unknown scan error'); store.fail() }
-      finally { await this.state.storage.setAlarm(Date.now() + (store.status().lastError ? 30_000 : store.status().syncing ? 1000 : 30_000)) }
+      } catch (error) { failed = true; console.warn('Chain index scan failed', error instanceof Error ? error.message : 'Unknown scan error'); store.fail() }
+      finally {
+        const status = store.status()
+        // A reorg rolls back one range per scan. Retry it, but after an RPC failure wait for demand.
+        if (!migrated || (status.syncing && !failed)) {
+          await this.state.storage.setAlarm(Date.now() + (status.syncing && !status.lastError ? 1000 : 30_000))
+        }
+      }
     }).finally(() => { this.#alarmRunning = false })
   }
 }

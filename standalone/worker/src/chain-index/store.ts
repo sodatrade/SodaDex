@@ -20,7 +20,8 @@ export class IndexStore {
   query(sql: string, ...bindings: SqlValue[]): Record<string, SqlValue>[] { return this.storage.sql.exec(sql, ...bindings).toArray() }
   status(): IndexStatus { return json(this.query('SELECT value FROM index_meta WHERE id=1')[0]?.value) }
   save(status: IndexStatus): void { this.query('INSERT OR REPLACE INTO index_meta(id,value) VALUES(1,?)', JSON.stringify(status)) }
-  anchor(): Block | null { return json(this.query('SELECT header FROM index_ranges ORDER BY last DESC LIMIT 1')[0]?.header ?? 'null') }
+  // commit() enforces contiguous, non-overlapping ranges, so the highest primary key also ends last.
+  anchor(): Block | null { return json(this.query('SELECT header FROM index_ranges ORDER BY first DESC LIMIT 1')[0]?.header ?? 'null') }
   fail(): void { this.save({ ...this.status(), lastError: 'Chain index temporarily unavailable', syncing: true }) }
   commit(batch: Batch): void {
     this.storage.transactionSync(() => {
@@ -39,7 +40,7 @@ export class IndexStore {
   }
   rollback(): void {
     this.storage.transactionSync(() => {
-      const last = this.query('SELECT first FROM index_ranges ORDER BY last DESC LIMIT 1')[0]
+      const last = this.query('SELECT first FROM index_ranges ORDER BY first DESC LIMIT 1')[0]
       if (!last) return
       const first = Number(last.first)
       this.query('DELETE FROM index_ranges WHERE first>=?', first)

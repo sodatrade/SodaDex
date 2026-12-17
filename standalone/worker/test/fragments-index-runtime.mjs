@@ -34,6 +34,40 @@ try{
  const before=rpcCount,a=(await read()).body,b=(await read(a.nextCursor)).body,c=(await read(b.nextCursor)).body
  assert.deepEqual([a.trades.length,b.trades.length,c.trades.length],[10,10,3]);assert.equal(a.chart.length,23);assert.equal(rpcCount,before,'pages must not scan RPC')
  await mf.dispose();await start();const after=(await read()).body;assert.equal(after.trades.length,10);assert.equal(after.chart.length,23)
+ // Cut over with the actual production bindings and an isolated Lambda fixture.
+ await mf.dispose()
+ const release=JSON.parse(readFileSync(resolve(root,'standalone/worker/wrangler.fragments-196-production.jsonc'),'utf8'))
+ assert.equal(release.routes,undefined)
+ assert.deepEqual(release.services,[{binding:'ORDERS_API',service:'sodadex-orders-test'}])
+ const deployed=JSON.parse(release.vars.SODADEX_FRAGMENTS_DEPLOYMENT)
+ const asOf={number:Number(deployed.fromBlock)+150,hash:hash(100),timestamp:1770000000}
+ const chart=Array.from({length:11},(_,i)=>({id:asOf.hash+':'+i,protocol:'mining',address:deployed.pool,event:'Swapped',
+  blockHash:asOf.hash,blockNumber:asOf.number,logIndex:i,transactionHash:hash(500+i),timestamp:asOf.timestamp,
+  args:{shareIn:true,input:'30',output:'60',platformFee:'1',lpFee:'1'}}))
+ let requests=0
+ const migrated=()=>({...options(),bindings:release.vars,outboundService:async request=>{
+  const url=new URL(request.url)
+  assert.equal(url.origin+url.pathname,'https://hkz3wmsdtgca52h6gdy6tmg3pa0gqfys.lambda-url.ap-northeast-1.on.aws/v1/indexer/pools')
+  assert.equal(url.searchParams.get('view'),'fragments')
+  assert.equal(request.method,'GET')
+  const offset=Number(url.searchParams.get('offset'))
+  requests++
+  return Response.json({schemaVersion:1,source:'soda-indexer',chainId:196,view:'fragments',asOf,head:asOf,
+   generation:4,rows:chart.toReversed().slice(offset,offset+10),more:offset===0,chart})
+ }})
+ mf=new Miniflare(convertV4MiniflareOptions(migrated()));await mf.ready
+ const first=await read()
+ assert.equal(first.status,200)
+ assert.equal(first.body.trades.length,10)
+ assert.ok(first.body.nextCursor)
+ await mf.dispose()
+ mf=new Miniflare(convertV4MiniflareOptions(migrated()));await mf.ready
+ const last=await read(first.body.nextCursor)
+ assert.equal(last.status,200)
+ assert.equal(last.body.trades.length,1)
+ assert.equal(last.body.nextCursor,null)
+ assert.deepEqual(first.body.chart,last.body.chart)
+ assert.equal(requests,2)
  // Existing shared index reorg tests cover rollback; this proves actor restart preserves the new pool's data.
- console.log(JSON.stringify({runtime:'workerd-sqlite',pageSizes:[10,10,3],restartPersisted:true,readPathRpcCalls:0,historyBeyond2000Blocks:true,productionTouched:false}))
+ console.log(JSON.stringify({runtime:'workerd-sqlite',pageSizes:[10,10,3],indexerPages:[10,1],indexerRequests:requests,restartPersisted:true,readPathRpcCalls:0,historyBeyond2000Blocks:true,productionTouched:false}))
 }finally{await mf?.dispose();await rm(folder,{recursive:true,force:true})}
