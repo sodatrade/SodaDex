@@ -7,9 +7,9 @@ export class OrderLoop {
   #tickPending = false
   #closed = false
   readonly interval: number
-  readonly hasWork: () => boolean
+  readonly hasWork: () => boolean | Promise<boolean>
   readonly tick: () => Promise<void>
-  constructor(interval: number, hasWork: () => boolean, tick: () => Promise<void>) {
+  constructor(interval: number, hasWork: () => boolean | Promise<boolean>, tick: () => Promise<void>) {
     this.interval = interval
     this.hasWork = hasWork
     this.tick = tick
@@ -20,8 +20,12 @@ export class OrderLoop {
     this.#tail = result.then(() => {}, () => {})
     return result
   }
-  schedule(): void {
-    if (this.#closed || !this.hasWork()) {
+  async schedule(): Promise<void> {
+    // A failed work probe must not hide a committed order or strand a pending execution.
+    let pending = true
+    try { pending = !this.#closed && await this.hasWork() }
+    catch { console.warn('Order work probe deferred') }
+    if (this.#closed || !pending) {
       clearTimeout(this.#timer)
       this.#timer = undefined
     } else if (!this.#timer && !this.#tickPending) {
@@ -30,7 +34,7 @@ export class OrderLoop {
         this.#tickPending = true
         void this.run(async () => {
           this.#tickPending = false
-          if (!this.#closed && this.hasWork()) await this.tick()
+          if (!this.#closed && await this.hasWork() && !this.#closed) await this.tick()
         }).catch(() => console.warn('Order cycle deferred'))
       }, this.interval)
     }

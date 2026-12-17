@@ -15,17 +15,20 @@
     "check": "npm run typecheck && npm run lint && npm test",
     "test:cloudflare": "node --experimental-strip-types test/cloudflare-runtime.mjs",
     "test:cloudflare:integration": "node --experimental-strip-types test/cloudflare-runtime.mjs --integration",
-    "dev:cloudflare": "node ../worker/node_modules/wrangler/bin/wrangler.js dev --config cloudflare/wrangler.test.jsonc --local --persist-to .data/cloudflare"
+    "dev:cloudflare": "node ../worker/node_modules/wrangler/bin/wrangler.js dev --config cloudflare/wrangler.test.jsonc --local --persist-to .data/cloudflare",
+    "test:postgres": "node --experimental-strip-types test/postgres.mjs"
   },
   "dependencies": {
+    "pg": "8.23.1",
     "viem": "2.49.0"
   },
   "devDependencies": {
     "@types/node": "22.18.0",
+    "@types/pg": "8.23.1",
     "oxlint": "1.73.0",
     "typescript": "5.9.3",
-    "vitest": "5.0.5",
-    "vite": "8.1.3"
+    "vite": "8.1.3",
+    "vitest": "5.0.5"
   },
   "overrides": {
     "viem": {

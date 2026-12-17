@@ -3,18 +3,18 @@ import type { SodaLimitOrder } from '../../order-types.ts'
 import type { ChainObservation, OrderReason, OrderStatus, PublicOrder } from './types.ts'
 import type { KeeperNonceObservation } from './chain-types.ts'
 import type { SqlDriver, KeeperGuard } from './sql.ts'
-const terminal = (status: OrderStatus): boolean => ['filled', 'cancelled', 'expired'].includes(status)
-interface OrderRow { id: Hex; maker: string; nonce: string; order_json: string; signature: Hex; status: OrderStatus; reason: OrderReason; tx_hash: Hex | null; created_at: number; updated_at: number; observation_json: string | null }
+export const terminal = (status: OrderStatus): boolean => ['filled', 'cancelled', 'expired'].includes(status)
+export interface OrderRow { id: Hex; maker: string; nonce: string; order_json: string; signature: Hex; status: OrderStatus; reason: OrderReason; tx_hash: Hex | null; created_at: number; updated_at: number; observation_json: string | null }
 export interface StoredOrder { public: PublicOrder; signature: Hex }
 export interface StoredExecution { id: number; orderId: Hex; hash: Hex; rawTransaction: Hex; signer: Address; nonce: number; maxCostWei: bigint; status: 'prepared' | 'broadcast' | 'confirmed' | 'reverted' | 'nonce_consumed'; actualCostWei: bigint | null }
-interface OrderUpdate { status: OrderStatus; reason?: OrderReason; observation?: ChainObservation; txHash?: Hex | null }
-function execution(row: Record<string, unknown>): StoredExecution {
+export interface OrderUpdate { status: OrderStatus; reason?: OrderReason; observation?: ChainObservation; txHash?: Hex | null }
+export function execution(row: Record<string, unknown>): StoredExecution {
   return { id: Number(row.id), orderId: row.order_id as Hex, hash: row.hash as Hex, rawTransaction: row.raw_tx as Hex, signer: row.signer as Address, nonce: Number(row.nonce), maxCostWei: BigInt(String(row.max_cost)), status: row.status as StoredExecution['status'], actualCostWei: row.actual_cost === null ? null : BigInt(String(row.actual_cost)) }
 }
 export class NonceConflict extends Error {}
 export class GasBudgetExceeded extends Error {}
-function view(row: OrderRow): PublicOrder {
-  return { id: row.id, order: JSON.parse(row.order_json) as SodaLimitOrder, status: row.status, reason: row.reason, txHash: row.tx_hash, createdAt: row.created_at, updatedAt: row.updated_at, observation: row.observation_json ? JSON.parse(row.observation_json) as ChainObservation : null }
+export function view(row: OrderRow): PublicOrder {
+  return { id: row.id, order: JSON.parse(row.order_json) as SodaLimitOrder, status: row.status, reason: row.reason, txHash: row.tx_hash, createdAt: Number(row.created_at), updatedAt: Number(row.updated_at), observation: row.observation_json ? JSON.parse(row.observation_json) as ChainObservation : null }
 }
 export class OrderRepository {
   readonly driver: SqlDriver
@@ -152,4 +152,10 @@ export class OrderRepository {
       this.setExecutionCost(attempt, null, 'nonce_consumed')
     })
   }
+}
+
+// Local test and archived DO adapters are synchronous. The host awaits every database operation.
+export type OrderBackend = {
+  [K in Exclude<keyof OrderRepository, 'driver' | 'guard' | 'eligible'>]:
+    OrderRepository[K] extends (...args: infer A) => infer R ? (...args: A) => R | Promise<Awaited<R>> : never
 }
